@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react'
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import {
   IconCrosshair,
   IconSearch,
@@ -6,7 +6,9 @@ import {
   IconSun,
   IconMoon,
   IconClose,
+  IconGlobe,
 } from './Icons'
+import { searchGlobalCities } from '../services/geocodingService'
 
 const CITIES = [
   { name: 'New York', country: 'US', lat: 40.7128, lng: -74.006 },
@@ -51,17 +53,79 @@ export default function TopBar({
 }) {
   const [locSearch, setLocSearch] = useState('')
   const [showSuggestions, setShowSuggestions] = useState(false)
+  const [remoteResults, setRemoteResults] = useState([])
+  const [isSearching, setIsSearching] = useState(false)
   const [coordInput, setCoordInput] = useState(false)
   const [lat, setLat] = useState('')
   const [lng, setLng] = useState('')
   const wrapperRef = useRef(null)
+  const abortRef = useRef(null)
 
+  // Real-time merge of local quick-access cities + dynamic global world cities
   const suggestions = useMemo(() => {
     if (!locSearch.trim()) return []
     const q = locSearch.toLowerCase()
-    return CITIES.filter(
+
+    // 1. Initial quick matches from built-in cities
+    const localMatches = CITIES.filter(
       (c) => c.name.toLowerCase().includes(q) || c.country.toLowerCase().includes(q)
-    ).slice(0, 8)
+    ).map((c) => ({
+      ...c,
+      zoom: 10,
+      type: 'city',
+      isLocal: true,
+    }))
+
+    // 2. Seamlessly merge with dynamic global geocoded cities
+    const combined = [...localMatches]
+    const seenKeys = new Set(
+      localMatches.map((c) => `${c.name.toLowerCase()}-${c.country.toLowerCase()}`)
+    )
+
+    for (const r of remoteResults) {
+      const key = `${r.name.toLowerCase()}-${r.country.toLowerCase()}`
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key)
+        combined.push(r)
+      }
+    }
+
+    return combined.slice(0, 10)
+  }, [locSearch, remoteResults])
+
+  // Live dynamic geocoding for ANY city in the world
+  useEffect(() => {
+    const q = locSearch.trim()
+    if (q.length < 2) {
+      setRemoteResults([])
+      setIsSearching(false)
+      return
+    }
+
+    const timer = setTimeout(async () => {
+      if (abortRef.current) abortRef.current.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+
+      setIsSearching(true)
+      try {
+        const results = await searchGlobalCities(q, controller.signal)
+        if (!controller.signal.aborted) {
+          setRemoteResults(results)
+        }
+      } catch {
+        // Fallback silently
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsSearching(false)
+        }
+      }
+    }, 220)
+
+    return () => {
+      clearTimeout(timer)
+      if (abortRef.current) abortRef.current.abort()
+    }
   }, [locSearch])
 
   useEffect(() => {
@@ -75,15 +139,35 @@ export default function TopBar({
   }, [])
 
   const handleSelectCity = (city) => {
-    onGoToLocation(city.lat, city.lng, 6)
+    const targetZoom = city.zoom || (city.type === 'country' ? 5 : city.type === 'state' ? 7 : 10)
+    onGoToLocation(city.lat, city.lng, targetZoom)
     setLocSearch('')
     setShowSuggestions(false)
+  }
+
+  const handleKeyDown = async (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      if (suggestions.length > 0) {
+        handleSelectCity(suggestions[0])
+      } else if (locSearch.trim()) {
+        setIsSearching(true)
+        try {
+          const direct = await searchGlobalCities(locSearch.trim())
+          if (direct && direct.length > 0) {
+            handleSelectCity(direct[0])
+          }
+        } finally {
+          setIsSearching(false)
+        }
+      }
+    }
   }
 
   const handleCoordGo = (e) => {
     e.preventDefault()
     if (lat && lng) {
-      onGoToLocation(Number(lat), Number(lng), 6)
+      onGoToLocation(Number(lat), Number(lng), 10)
       setLat('')
       setLng('')
       setCoordInput(false)
@@ -138,7 +222,11 @@ export default function TopBar({
           {!coordInput ? (
             <div className="relative flex items-center">
               <span className="absolute left-2.5 sm:left-3.5 z-10 pointer-events-none text-text-muted flex items-center">
-                <IconSearch className="w-3.5 sm:w-4 h-3.5 sm:h-4" />
+                {isSearching ? (
+                  <span className="w-3.5 h-3.5 rounded-full border-2 border-accent-blue border-t-transparent animate-spin"></span>
+                ) : (
+                  <IconSearch className="w-3.5 sm:w-4 h-3.5 sm:h-4" />
+                )}
               </span>
               <input
                 type="text"
@@ -148,10 +236,26 @@ export default function TopBar({
                   setShowSuggestions(true)
                 }}
                 onFocus={() => setShowSuggestions(true)}
-                placeholder="Search city / theater..."
-                style={{ paddingLeft: '32px', paddingRight: '32px' }}
+                onKeyDown={handleKeyDown}
+                placeholder="Search any world city..."
+                style={{ paddingLeft: '32px', paddingRight: locSearch ? '58px' : '36px' }}
                 className="nm-input w-full h-10 sm:h-11 rounded-xl text-xs sm:text-sm font-medium"
               />
+
+              {locSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocSearch('')
+                    setRemoteResults([])
+                    setShowSuggestions(false)
+                  }}
+                  className="absolute right-9 p-1 rounded-md text-text-muted hover:text-text-primary transition-all cursor-pointer flex items-center"
+                  title="Clear input"
+                >
+                  <IconClose className="w-3.5 h-3.5" />
+                </button>
+              )}
 
               <button
                 type="button"
@@ -164,19 +268,36 @@ export default function TopBar({
               </button>
 
               {showSuggestions && suggestions.length > 0 && (
-                <div className="absolute top-13 left-0 right-0 nm-card p-1 shadow-2xl z-50 max-h-64 overflow-y-auto">
+                <div className="absolute top-13 left-0 right-0 nm-card p-1 shadow-2xl z-50 max-h-72 overflow-y-auto">
                   {suggestions.map((c, i) => (
                     <button
-                      key={i}
+                      key={`${c.name}-${c.lat}-${c.lng}-${i}`}
                       onClick={() => handleSelectCity(c)}
-                      className="w-full text-left px-3.5 py-2.5 text-xs text-text-primary hover:bg-white/5 rounded-lg transition-all flex justify-between items-center cursor-pointer"
+                      className="w-full text-left px-3 py-2 text-xs text-text-primary hover:bg-white/10 rounded-lg transition-all flex justify-between items-center cursor-pointer group"
                     >
-                      <span className="font-semibold">{c.name}</span>
-                      <span className="text-[10px] text-text-muted uppercase tracking-wider font-mono">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <IconGlobe className="w-3.5 h-3.5 text-accent-blue shrink-0 opacity-70 group-hover:opacity-100" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-semibold truncate leading-tight">{c.name}</span>
+                          {c.state && (
+                            <span className="text-[10px] text-text-muted truncate leading-tight">
+                              {c.state}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <span className="text-[10px] text-text-muted uppercase tracking-wider font-mono shrink-0 ml-2">
                         {c.country}
                       </span>
                     </button>
                   ))}
+                </div>
+              )}
+
+              {showSuggestions && isSearching && suggestions.length === 0 && (
+                <div className="absolute top-13 left-0 right-0 nm-card p-3 shadow-2xl z-50 text-center text-xs text-text-muted flex items-center justify-center gap-2">
+                  <span className="w-3 h-3 rounded-full border-2 border-accent-blue border-t-transparent animate-spin"></span>
+                  <span>Searching global locations...</span>
                 </div>
               )}
             </div>

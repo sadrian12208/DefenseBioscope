@@ -1,5 +1,23 @@
 [
   {
+    "id": "faaz",
+    "name": "Faaz (BVRAAM / SAM)",
+    "type": "missile",
+    "origin": "Pakistan",
+    "range_km": 180,
+    "tags": "missile bvraam air-to-air sam pakistani gids jf-17 new",
+    "description": "Pakistani indigenous beyond-visual-range air-to-air and surface-to-air missile system developed by GIDS, successfully tested from JF-17 with up to 180 km range."
+  },
+  {
+    "id": "pralay",
+    "name": "Pralay (Tactical Ballistic Missile)",
+    "type": "missile",
+    "origin": "India",
+    "range_km": 500,
+    "tags": "missile ballistic srbm indian drdo tactical precision",
+    "description": "Indian canisterised solid-propellant short-range tactical quasi-ballistic missile developed by DRDO with range from 150 to 500 km."
+  },
+  {
     "id": "fatah-1",
     "name": "Fatah-1",
     "type": "missile",
